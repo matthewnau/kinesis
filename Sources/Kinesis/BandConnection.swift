@@ -308,6 +308,16 @@ final class NativeBandConnection: NSObject, BandConnection,
                 stop()
                 return
             }
+#if KINESIS_DEV
+            if !stopping, !stopAfterModelCapture, !session.modelCaptureActive, session.streamsEnabled {
+                let go = (NSHomeDirectory() as NSString).appendingPathComponent("kinesis-probe-go")
+                if FileManager.default.fileExists(atPath: go) {
+                    try? FileManager.default.removeItem(atPath: go)
+                    log.notice("PROBE trigger: starting model capture")
+                    try? session.setModelCaptureEnabled(true, at: now)
+                }
+            }
+#endif
             do { outgoing.append(try session.flushMotion(at: now)) } catch { fail(error); return }
             if session.streamsEnabled, now >= nextBatteryStatusRead {
                 nextBatteryStatusRead = now + 5

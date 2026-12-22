@@ -141,9 +141,17 @@ final class BandModelCapture {
         problem = nil; restoreErrors = []; mutated = false; samples = 0; lastSample = time
         pending = nil; originalCollection = nil; originalModel = nil; retriedRestore = false
         collectionID = nil; modelID = nil; candidates = []; checkingRecoverySchema = false; valueFields = [:]
+        var collectionValue: UInt64 = 1
+        var modelValue: UInt64 = 5
+#if KINESIS_DEV
+        if let override = Self.devProbeValues() {
+            collectionValue = override.collection; modelValue = override.model
+            modelDebugLog("PROBE start collection=\(collectionValue) model=\(modelValue)")
+        }
+#endif
         operations = [.streams(true), .count, .lookup, .snapshot(.collection), .snapshot(.model),
-                      .write(.collection, 1), .write(.model, 5),
-                      .read(.collection, 1), .read(.model, 5), .config]
+                      .write(.collection, collectionValue), .write(.model, modelValue),
+                      .read(.collection, collectionValue), .read(.model, modelValue), .config]
         deadline = time + 60
         publish(.preparing, "checking the band model…", at: time)
     }
@@ -322,6 +330,9 @@ final class BandModelCapture {
     }
 
     func receive(_ sample: BandInferenceSample, at time: Double) {
+#if KINESIS_DEV
+        modelDebugLog("sample pipeline=\(sample.pipeline) count=\(sample.values.count) text=\(sample.isTextDistribution) phase=\(status.phase)")
+#endif
         guard status.active, sample.pipeline == 3, status.phase != .restoring else { return }
         guard sample.isTextDistribution else { fail("the band model output has an unsupported shape", at: time); return }
         samples += 1; lastSample = time
@@ -367,6 +378,21 @@ final class BandModelCapture {
 extension Data {
     var modelDebugHex: String { map { String(format: "%02x", $0) }.joined() }
 }
+
+#if KINESIS_DEV
+extension BandModelCapture {
+    /// Dev probe override: reads `~/kinesis-probe-model.txt` holding "<collection> <model>"
+    /// (e.g. "1 2"). Lets the worker try different handwriting-model values without a rebuild.
+    static func devProbeValues() -> (collection: UInt64, model: UInt64)? {
+        let path = (NSHomeDirectory() as NSString).appendingPathComponent("kinesis-probe-model.txt")
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        let parts = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "," })
+            .compactMap { UInt64($0) }
+        guard parts.count >= 2 else { return nil }
+        return (parts[0], parts[1])
+    }
+}
+#endif
 
 func modelDebugLog(_ line: String) {
 #if KINESIS_DEV

@@ -548,6 +548,11 @@ public final class BandSession {
         if kind == 0x02000315, modelCapture.receive(channel: frame.channel, payload: frame.payload, at: time) {
             return modelCapture.drainEvents()
         }
+#if KINESIS_DEV
+        if kind == 0x0200020c, let sample = try? BandInferenceSample(payload: frame.payload) {
+            modelDebugLog("frame pipeline=\(sample.pipeline) count=\(sample.values.count) stage=\(String(describing: setupStage)) active=\(modelCapture.status.active)")
+        }
+#endif
         if kind == 0x0200020c, setupStage == .input, !stopping, modelCapture.status.active {
             // A malformed frame is skipped: failing the connection here would leave the band
             // in the recording's model until the next reconnect.
