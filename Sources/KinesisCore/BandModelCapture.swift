@@ -56,14 +56,20 @@ enum BandModelSetting: Equatable {
     case collection
     /// `data-collection-model`, an enum.
     case model
+    /// `load-flash-model`, a boolean (dev probe only): loads the ML model from flash.
+    case flashModel
 
     var settingName: String {
-        switch self { case .collection: "data-collection"; case .model: "data-collection-model" }
+        switch self {
+        case .collection: "data-collection"
+        case .model: "data-collection-model"
+        case .flashModel: "load-flash-model"
+        }
     }
     /// Fallback value fields, used only until the band's own response reveals the real ones (they
     /// differ between firmwares). Write (7 boolean, 10 enum) and read (8, 11).
-    var writeField: Int { switch self { case .collection: 7; case .model: 10 } }
-    var readField: Int { switch self { case .collection: 8; case .model: 11 } }
+    var writeField: Int { switch self { case .collection, .flashModel: 7; case .model: 10 } }
+    var readField: Int { switch self { case .collection, .flashModel: 8; case .model: 11 } }
 }
 
 /// Matched RPCs and independent readbacks for one temporary built-in-model recording.
@@ -119,6 +125,8 @@ final class BandModelCapture {
     private var candidates: [UInt64] = []
     private var collectionID: UInt64?
     private var modelID: UInt64?
+    /// `load-flash-model`'s id, resolved by name during the dev probe sweep (nil otherwise).
+    private var flashModelID: UInt64?
     /// The band's own values before this recording: data collection and its model.
     private var originalCollection: UInt64?
     private var originalModel: UInt64?
@@ -140,18 +148,22 @@ final class BandModelCapture {
         guard !status.active else { throw BandProtocolError("A band model recording is already running") }
         problem = nil; restoreErrors = []; mutated = false; samples = 0; lastSample = time
         pending = nil; originalCollection = nil; originalModel = nil; retriedRestore = false
-        collectionID = nil; modelID = nil; candidates = []; checkingRecoverySchema = false; valueFields = [:]
+        collectionID = nil; modelID = nil; flashModelID = nil; candidates = []; checkingRecoverySchema = false; valueFields = [:]
         var collectionValue: UInt64 = 1
         var modelValue: UInt64 = 5
+        var flashValue: UInt64?
 #if KINESIS_DEV
         if let override = Self.devProbeValues() {
-            collectionValue = override.collection; modelValue = override.model
-            modelDebugLog("PROBE start collection=\(collectionValue) model=\(modelValue)")
+            collectionValue = override.collection; modelValue = override.model; flashValue = override.flash
+            modelDebugLog("PROBE start collection=\(collectionValue) model=\(modelValue) flash=\(flashValue.map(String.init) ?? "-")")
         }
 #endif
-        operations = [.streams(true), .count, .lookup, .snapshot(.collection), .snapshot(.model),
-                      .write(.collection, collectionValue), .write(.model, modelValue),
-                      .read(.collection, collectionValue), .read(.model, modelValue), .config]
+        var ops: [Operation] = [.streams(true), .count, .lookup]
+        if let flashValue { ops += [.snapshot(.flashModel), .write(.flashModel, flashValue), .read(.flashModel, flashValue)] }
+        ops += [.snapshot(.collection), .snapshot(.model),
+                .write(.collection, collectionValue), .write(.model, modelValue),
+                .read(.collection, collectionValue), .read(.model, modelValue), .config]
+        operations = ops
         deadline = time + 60
         publish(.preparing, "checking the band model…", at: time)
     }
@@ -255,7 +267,7 @@ final class BandModelCapture {
     }
 
     private func id(of setting: BandModelSetting) -> UInt64? {
-        switch setting { case .collection: collectionID; case .model: modelID }
+        switch setting { case .collection: collectionID; case .model: modelID; case .flashModel: flashModelID }
     }
 
     @discardableResult
@@ -293,6 +305,7 @@ final class BandModelCapture {
                 if reportedID == pending.setting {
                     if name == Data(BandModelSetting.collection.settingName.utf8) { collectionID = pending.setting }
                     else if name == Data(BandModelSetting.model.settingName.utf8) { modelID = pending.setting }
+                    else if name == Data(BandModelSetting.flashModel.settingName.utf8) { flashModelID = pending.setting }
                     if collectionID != nil, modelID != nil { checkingRecoverySchema = false }
                 }
             case .snapshot(let s), .write(let s, _), .read(let s, _):
@@ -314,7 +327,7 @@ final class BandModelCapture {
                         guard value == expected else { throw BandProtocolError("model setting readback did not match") }
                     }
                     if case .snapshot = pending.operation {
-                        switch s { case .collection: originalCollection = value; case .model: originalModel = value }
+                        switch s { case .collection: originalCollection = value; case .model: originalModel = value; case .flashModel: break }
                     }
                 }
             case .config:
@@ -381,15 +394,16 @@ extension Data {
 
 #if KINESIS_DEV
 extension BandModelCapture {
-    /// Dev probe override: reads `~/kinesis-probe-model.txt` holding "<collection> <model>"
-    /// (e.g. "1 2"). Lets the worker try different handwriting-model values without a rebuild.
-    static func devProbeValues() -> (collection: UInt64, model: UInt64)? {
+    /// Dev probe override: reads `~/kinesis-probe-model.txt` holding "<collection> <model> [flash]"
+    /// (e.g. "1 2" or "1 2 1"). The optional third value, when present, writes `load-flash-model`
+    /// first. Lets the worker try handwriting-model values without a rebuild.
+    static func devProbeValues() -> (collection: UInt64, model: UInt64, flash: UInt64?)? {
         let path = (NSHomeDirectory() as NSString).appendingPathComponent("kinesis-probe-model.txt")
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         let parts = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "," })
             .compactMap { UInt64($0) }
         guard parts.count >= 2 else { return nil }
-        return (parts[0], parts[1])
+        return (parts[0], parts[1], parts.count >= 3 ? parts[2] : nil)
     }
 }
 #endif
