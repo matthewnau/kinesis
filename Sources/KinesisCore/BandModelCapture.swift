@@ -244,6 +244,7 @@ final class BandModelCapture {
     @discardableResult
     func receive(channel: UInt16, payload: Data, at time: Double) -> Bool {
         guard let pending, channel & 0x7fff == pending.channel & 0x7fff else { return false }
+        modelDebugLog("recv op=\(pending.operation) setting=\(pending.setting) ch=\(String(channel, radix: 16)) payload=\(payload.modelDebugHex)")
         do {
             let fields = try ProtoFields(payload)
             guard try fields.integer(1) == pending.id else { return false }
@@ -266,10 +267,13 @@ final class BandModelCapture {
                 var ordered = Self.priorityCandidates.filter { $0 >= 1 && $0 <= count }
                 for id in 1...count where !ordered.contains(id) { ordered.append(id) }
                 candidates = ordered
+                modelDebugLog("count=\(count) firstCandidates=\(Array(ordered.prefix(8)))")
             case .lookup:
                 let info = try ProtoFields(ProtoFields(fields.bytes(14)).bytes(2))
-                if try info.integer(4) == pending.setting {
-                    let name = (try? info.bytes(3)) ?? Data()
+                let reportedID = (try? info.integer(4)) ?? UInt64.max
+                let name = (try? info.bytes(3)) ?? Data()
+                modelDebugLog("lookup setting=\(pending.setting) reportedID=\(reportedID) name=\(String(decoding: name, as: UTF8.self))")
+                if reportedID == pending.setting {
                     if name == Data(BandModelSetting.collection.settingName.utf8) { collectionID = pending.setting }
                     else if name == Data(BandModelSetting.model.settingName.utf8) { modelID = pending.setting }
                     if collectionID != nil, modelID != nil { checkingRecoverySchema = false }
@@ -294,7 +298,10 @@ final class BandModelCapture {
                 events.append(BandEvent(.inferenceConfiguration(payload), at: time))
             }
             self.pending = nil
-        } catch { fail(error.localizedDescription, at: time) }
+        } catch {
+            modelDebugLog("FAIL op=\(pending.operation) setting=\(pending.setting) error=\(error) payload=\(payload.modelDebugHex)")
+            fail(error.localizedDescription, at: time)
+        }
         return true
     }
 
@@ -338,4 +345,24 @@ final class BandModelCapture {
         status = .init(phase: phase, message: message, problem: problem, restorationVerified: verified)
         events.append(BandEvent(.modelCaptureState(status), at: time))
     }
+}
+
+// MARK: - Diagnostics (dev builds only; writes ~/kinesis-model-debug.log)
+extension Data {
+    var modelDebugHex: String { map { String(format: "%02x", $0) }.joined() }
+}
+
+func modelDebugLog(_ line: String) {
+#if KINESIS_DEV
+    let path = (NSHomeDirectory() as NSString).appendingPathComponent("kinesis-model-debug.log")
+    let stamped = ISO8601DateFormatter().string(from: Date()) + " " + line + "\n"
+    guard let data = stamped.data(using: .utf8) else { return }
+    if let handle = FileHandle(forWritingAtPath: path) {
+        handle.seekToEndOfFile(); handle.write(data); try? handle.close()
+    } else {
+        try? data.write(to: URL(fileURLWithPath: path))
+    }
+#else
+    _ = line
+#endif
 }
