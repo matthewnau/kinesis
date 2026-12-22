@@ -165,6 +165,10 @@ final class BandModelCapture {
                 .read(.collection, collectionValue), .read(.model, modelValue), .config]
         operations = ops
         deadline = time + 60
+#if KINESIS_DEV
+        // Dev probe: give up fast when no samples come, so value sweeps don't wait a full minute.
+        if Self.devProbeValues() != nil { deadline = time + 12 }
+#endif
         publish(.preparing, "checking the band model…", at: time)
     }
 
